@@ -1,0 +1,6 @@
+# ~/.config/claude-skills/reviewers.conf  (local only, never commit)
+# One line per repo pattern: <glob on Gerrit project name> <push options>
+# First matching line wins. Used by the testing-release skill.
+#
+# project-a_*   r=reviewer1@example.com,cc=lead@example.com
+# project-b*    r=reviewer2@example.com,r=reviewer3@example.com

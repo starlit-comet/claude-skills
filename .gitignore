@@ -1,0 +1,7 @@
+# Local config and secrets never go in this repo
+*.env
+.env*
+*.conf
+!*.conf.example
+*.key
+*.pem

@@ -1,0 +1,21 @@
+{
+  "name": "starlit-skills",
+  "owner": {
+    "name": "starlit-comet"
+  },
+  "metadata": {
+    "description": "Personal and work Claude Code skills, grouped into separately installable plugins"
+  },
+  "plugins": [
+    {
+      "name": "work-skills",
+      "source": "./plugins/work-skills",
+      "description": "Work skills: Gerrit/GitHub PR push checks, testing-release squash to RC branches, Redmine tickets and time logging"
+    },
+    {
+      "name": "personal-skills",
+      "source": "./plugins/personal-skills",
+      "description": "Personal skills"
+    }
+  ]
+}
