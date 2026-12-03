@@ -71,6 +71,35 @@ require_writable() {
   die "refusing to modify #$id: tracker is '$tracker'; writes are allowed only on: $WRITE_TRACKERS"
 }
 
+# tracker_ids "Bug,Development" -> "1%7C13" (names or ids, for tracker_id=)
+tracker_ids() {
+  local list="$1" t ids=() all
+  all=$(api GET /trackers.json)
+  IFS=',' read -ra names <<<"$list"
+  for t in "${names[@]}"; do
+    t=$(echo "$t" | xargs)
+    if [[ "$t" =~ ^[0-9]+$ ]]; then ids+=("$t"); continue; fi
+    local id
+    id=$(jq -r --arg n "$t" '.trackers[] | select((.name|ascii_downcase)==($n|ascii_downcase)) | .id' <<<"$all")
+    [[ -n "$id" ]] || die "no tracker named '$t' (run: trackers)"
+    ids+=("$id")
+  done
+  local IFS='|'; echo "${ids[*]}" | sed 's/|/%7C/g'
+}
+
+# my_entries FROM TO [EXTRA_QUERY] -> JSON array of all my time entries (paged)
+my_entries() {
+  local from="$1" to="$2" extra="${3:-}" off=0 acc='[]' page n total
+  while :; do
+    page=$(api GET "/time_entries.json?user_id=me&from=$from&to=$to&limit=100&offset=$off$extra")
+    acc=$(jq -s '.[0] + .[1].time_entries' <(echo "$acc") <(echo "$page"))
+    n=$(jq '.time_entries | length' <<<"$page"); total=$(jq '.total_count // 0' <<<"$page")
+    off=$((off + n))
+    [[ "$n" -eq 0 || "$off" -ge "$total" ]] && break
+  done
+  echo "$acc"
+}
+
 usage() {
   cat <<'EOF'
 Usage: redmine.sh <command> [args]
@@ -79,11 +108,17 @@ Read:
   me                                  Current user
   issue <id> [--journals]             Show an issue (optionally with history)
   issues [--all|--mine] [--project P] [--status open|closed|*] [--limit N]
-                                      List issues (default: assigned to me, open)
+         [--tracker "Bug,Development"] [--any-tracker]
+                                      List issues (default: assigned to me, open,
+                                      Bug and Development only)
   statuses | activities | priorities | trackers | projects
   members <project>                   Users that can be assigned in a project
   time [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--issue ID] [--all-users]
                                       Time entries (default: mine, today)
+  timesheet [--from YYYY-MM-DD] [--to YYYY-MM-DD]
+                                      Estimate vs logged per ticket, per-day totals,
+                                      open Bug/Development tickets with no time
+                                      (default: Monday of last week .. today)
 
 Write (add --dry-run to preview without sending):
   update <id> [--status S] [--note TEXT] [--done PCT] [--assign USER_ID|me]
@@ -120,19 +155,26 @@ case "$cmd" in
     } | with_entries(select(.value != null and .value != []))' ;;
 
   issues)
-    q="assigned_to_id=me&status_id=open&limit=25&sort=updated_on:desc"
+    # Default: only the trackers in WRITE_TRACKERS (Bug, Development).
+    q="assigned_to_id=me&status_id=open&limit=100&sort=updated_on:desc"
+    trackers="$WRITE_TRACKERS"
     while [[ $# -gt 0 ]]; do
       case "$1" in
         --all) q="${q/assigned_to_id=me&/}" ;;
         --mine) ;;
         --project) q="$q&project_id=$2"; shift ;;
         --status) q="${q/status_id=open/status_id=$2}"; shift ;;
-        --limit) q="${q/limit=25/limit=$2}"; shift ;;
+        --limit) q="${q/limit=100/limit=$2}"; shift ;;
+        --tracker) trackers="$2"; shift ;;
+        --any-tracker) trackers="" ;;
         *) die "unknown option $1" ;;
       esac; shift
     done
+    if [[ -n "$trackers" ]]; then
+      q="$q&tracker_id=$(tracker_ids "$trackers")"
+    fi
     api GET "/issues.json?$q" | jq -r '"total: \(.total_count)",
-      (.issues[] | "#\(.id)\t[\(.status.name)]\t\(.project.name)\t\(.subject | gsub("&amp;";"&"))\t(\(.assigned_to.name // "-"))")' ;;
+      (.issues[] | "\(.tracker.name) #\(.id)\t[\(.status.name)]\t\(.done_ratio // 0)%\test=\(.estimated_hours // "-")h\t\(.project.name)\t\(.subject | gsub("&amp;";"&"))\t(\(.assigned_to.name // "-"))")' ;;
 
   statuses)   api GET /issue_statuses.json | jq -r '.issue_statuses[] | "\(.id)\t\(.name)\(if .is_closed then " (closed)" else "" end)"' ;;
   activities) api GET /enumerations/time_entry_activities.json | jq -r '.time_entry_activities[] | "\(.id)\t\(.name)\(if .is_default then " (default)" else "" end)"' ;;
@@ -157,6 +199,67 @@ case "$cmd" in
     api GET "/time_entries.json?from=$from&to=$to&limit=100$extra" | jq -r '
       (.time_entries[] | "\(.spent_on)\t\(.hours)h\t#\(.issue.id // "-")\t\(.activity.name)\t\(.user.name)\t\(.comments)"),
       "total: \([.time_entries[].hours] | add // 0)h"' ;;
+
+  timesheet)
+    # Estimate vs logged per ticket, per-day totals, and open Bug/Development
+    # tickets with nothing logged. Default range: Monday of last week .. today.
+    today=$(date +%F)
+    from=$(date -d "$(date -d "$today" +%F) -$(( $(date +%u) - 1 + 7 )) days" +%F); to="$today"
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --from) from="$2"; shift ;;
+        --to) to="$2"; shift ;;
+        *) die "unknown option $1" ;;
+      esac; shift
+    done
+    entries=$(my_entries "$from" "$to")
+    echo "== Time logged $from .. $to: $(jq '[.[].hours] | add // 0' <<<"$entries")h =="
+    echo
+    echo "-- Per ticket: estimate vs logged --"
+    for id in $(jq -r '[.[].issue.id // empty] | unique | .[]' <<<"$entries"); do
+      iss=$(api GET "/issues/$id.json" | jq '.issue')
+      mine_all=$(my_entries 2000-01-01 2099-12-31 "&issue_id=$id" | jq '[.[].hours] | add // 0')
+      jq -r --argjson e "$entries" --argjson mine "$mine_all" --arg id "$id" '
+        . as $i
+        | ($e | map(select((.issue.id|tostring) == $id))) as $mine_r
+        | ($mine_r | map(.hours) | add // 0) as $inr
+        | (.estimated_hours) as $est
+        | "\(.tracker.name) #\(.id)  \(.subject | gsub("&amp;";"&"))  [\(.status.name), \(.done_ratio // 0)%]",
+          "  estimate \($est // "none")\(if $est then "h" else "" end) | logged by me: \($mine)h total, \($inr)h in range | all users: \(.spent_hours // 0)h"
+          + (if $est == null then "  -> NO ESTIMATE"
+             elif $mine < $est then "  -> MISSING \(($est - $mine) * 100 | round / 100)h"
+             elif $mine > $est then "  -> OVER by \(($mine - $est) * 100 | round / 100)h"
+             else "  -> matches estimate" end),
+          ($mine_r | sort_by(.spent_on)[] | "    \(.spent_on)  \(.hours)h  \(.activity.name)  \(.comments // "" | if . == "" then "(no comment)" else . end)")
+      ' <<<"$iss"
+    done
+    noissue=$(jq '[.[] | select(.issue == null)]' <<<"$entries")
+    if [[ "$(jq length <<<"$noissue")" -gt 0 ]]; then
+      echo "(no ticket)"
+      jq -r '.[] | "    \(.spent_on)  \(.hours)h  \(.activity.name)  \(.comments // "")"' <<<"$noissue"
+    fi
+    echo
+    echo "-- Per day --"
+    d="$from"
+    while [[ ! "$d" > "$to" ]]; do
+      h=$(jq --arg d "$d" '[.[] | select(.spent_on == $d) | .hours] | add // 0' <<<"$entries")
+      dow=$(date -d "$d" +%a)
+      flag=""
+      if [[ "$dow" != "Sat" && "$dow" != "Sun" ]]; then
+        [[ "$h" == "0" ]] && flag="  <- nothing logged"
+      fi
+      echo "$d $dow  ${h}h$flag"
+      d=$(date -d "$d +1 day" +%F)
+    done
+    echo
+    echo "-- Open $WRITE_TRACKERS tickets assigned to me with nothing logged by me --"
+    open=$(api GET "/issues.json?assigned_to_id=me&status_id=open&limit=100&tracker_id=$(tracker_ids "$WRITE_TRACKERS")")
+    for id in $(jq -r '.issues[].id' <<<"$open"); do
+      n=$(api GET "/time_entries.json?user_id=me&issue_id=$id&limit=1" | jq '.total_count // 0')
+      [[ "$n" -eq 0 ]] && jq -r --argjson id "$id" '.issues[] | select(.id == $id)
+        | "\(.tracker.name) #\(.id)  \(.subject | gsub("&amp;";"&"))  [\(.status.name), \(.done_ratio // 0)%]  estimate \(.estimated_hours // "none")\(if .estimated_hours then "h" else "" end)"' <<<"$open"
+    done
+    ;;
 
   update)
     id="${1:?issue id required}"; shift

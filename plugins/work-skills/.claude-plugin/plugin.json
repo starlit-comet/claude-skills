@@ -1,6 +1,6 @@
 {
   "name": "work-skills",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Work skills: PR push checks, testing releases, Redmine",
   "author": {
     "name": "starlit-comet",

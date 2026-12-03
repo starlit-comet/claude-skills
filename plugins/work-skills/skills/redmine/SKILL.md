@@ -34,11 +34,13 @@ R=<this skill's base directory>/scripts/redmine.sh
 # read
 $R me
 $R issue 1234 [--journals]                 # --journals = comments/history
-$R issues                                  # my open issues
+$R issues                                  # my open Bug + Development tickets
 $R issues --all --project my-project --status '*' --limit 50
+$R issues --any-tracker                    # every tracker (only if asked)
 $R statuses | activities | priorities | trackers | projects
 $R members <project>                       # user ids for --assign
-$R time                                    # my time today
+$R timesheet [--from 2026-11-23 --to 2026-12-03]   # estimate vs logged, gaps
+$R time                                    # my time today (raw entries)
 $R time --from 2026-11-24 --to 2026-11-30 [--issue 1234]
 
 # write (always preview with --dry-run first)
@@ -53,6 +55,39 @@ $R close-step 1234 [--dry-run] [--time-confirmed]
 Status, activity and priority accept a name (case-insensitive) or an id.
 Activities on this server are prefixed, e.g. "Dev: Code", "Dev: Code Review",
 "Dev: Unit Test", "Meetings: Project (Internal)"; run `activities` for the list.
+
+## How to name tickets
+
+Always write a ticket as its tracker followed by its number, e.g.
+**Development #78710** or **Bug #78618**, never a bare `#78710`. This applies
+to every list, table, summary and confirmation question.
+
+## Listing tickets
+
+When the user asks for their tickets / tasks / assigned work, list **only Bug
+and Development tickets**. `$R issues` already filters to those trackers.
+Don't list Feature, Sub Feature, Support, Test, Meeting or other trackers, and
+don't mention them unless the user asks for them by name (then use
+`--tracker` or `--any-tracker`). Show for each ticket: `Development #id` /
+`Bug #id`, project, status, %Done, estimate, subject.
+
+## Checking time logs
+
+When the user asks about time logging (what they logged, this week / last
+week, timesheet, missing time), run `$R timesheet` with the asked range
+(default: Monday of last week to today) and report:
+
+1. **Per ticket**: the estimate, the total the user has logged on it, and
+   each entry with its date, hours, activity and comment. Compare estimate
+   vs logged and call out **missing time** (logged < estimate), over-logged
+   tickets and tickets with no estimate.
+2. **Per day**: hours logged each working day; flag weekdays with nothing or
+   with a low total.
+3. **Open Bug/Development tickets with nothing logged**, with their estimate,
+   since those are likely missing time logs too.
+4. Entries without a comment.
+
+Then offer to log the missing time (the normal write rules below apply).
 
 ## Rules for writes (update, log)
 
